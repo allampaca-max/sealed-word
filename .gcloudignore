@@ -1,0 +1,14 @@
+# Cloud Run에 올릴 때 빼는 것 (이 파일이 있으면 .gitignore 대신 이것을 따른다)
+.gcloudignore
+.git/
+.gitignore
+.nojekyll
+.claude/
+.DS_Store
+__pycache__/
+assets/src/
+tests/
+server.py
+README.md
+cache.json.tmp
+*.log

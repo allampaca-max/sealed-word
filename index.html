@@ -123,6 +123,21 @@
       </div>
     </form>
 
+    <!-- 클라우드 판: 방을 여는 사람만 넣는 비밀번호 (Safari·키체인이 저장·자동완성할 수 있게 진짜 로그인 양식 모양) -->
+    <form id="auth-form" class="card" hidden method="post" action="#">
+      <h2 data-i18n="auth.title">방장 비밀번호</h2>
+      <p class="hint form-note" data-i18n="auth.sub"></p>
+      <input class="sr-only" type="text" name="username" value="sealed-word" autocomplete="username" tabindex="-1" aria-hidden="true" readonly>
+      <label class="field">
+        <span data-i18n="auth.label">비밀번호</span>
+        <input id="auth-pass" type="password" name="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="200">
+      </label>
+      <div class="row">
+        <button class="btn primary" type="submit" id="auth-submit" data-i18n="auth.go">확인</button>
+        <button class="btn ghost" type="button" data-act="hide-forms" data-i18n="btn.cancel">취소</button>
+      </div>
+    </form>
+
     <nav class="links">
       <button class="link" data-act="rules" data-i18n="link.rules">규칙</button>
     </nav>
@@ -221,6 +236,7 @@
 <script src="i18n.js"></script>
 <script src="words.js"></script>
 <script src="engine.js"></script>
+<script src="host.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

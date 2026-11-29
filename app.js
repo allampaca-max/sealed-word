@@ -6,6 +6,8 @@
  *  - 참가자는 어디서 연 페이지든(GitHub Pages, 같은 와이파이 주소 등) 방 코드로 PeerJS(WebRTC)를 통해 방장에게 붙는다.
  *    참가자 기기는 LLM을 부르지 않는다. 각자 자기 몫의 화면 정보(SW.viewFor)만 받는다.
  *  - 봇 자리는 방장 브라우저 안에서 돌고, 봇의 힌트·답도 같은 서버(/api/bot)로 AI에게 묻는다.
+ *  - 클라우드 판(cloud/server.js): 진행은 서버가 하고 이 페이지는 모두 참가자다. 방은 방장 비밀번호로만 연다.
+ *    서버가 relay/ping에 cloud:true로 답하면 이 모드가 된다.
  */
 (function () {
   'use strict';
@@ -14,12 +16,10 @@
   const tr = (k, p) => window.I18N.t(k, p);
 
   const PEER_PREFIX = 'sealedword-v1-';
-  const EMOTES = ['👍', '😏', '😱', '🤔', '🔥', 'ㅋㅋ'];
   const K = {
     name: 'sw.name', host: 'sw.host', client: 'sw.client', settings: 'sw.settings', mute: 'sw.mute', sort: 'sw.sort',
-    ref: 'sw.ref', refCode: 'sw.refCode', refSettings: 'sw.refSettings',
+    ref: 'sw.ref', refCode: 'sw.refCode', refSettings: 'sw.refSettings', cloudToken: 'sw.cloudToken',
   };
-  const REF_SEATS = 7;   // 심판 방 대기실의 자리 수 (시작할 때 들어온 사람 수로 줄인다)
   const PAL = {
     crimson: { base: '#c0353c', dark: '#8a1c24', soft: '#f6dcd8' },
     navy: { base: '#3b5bb5', dark: '#22377a', soft: '#dde4f7' },
@@ -29,7 +29,6 @@
     teal: { base: '#2ea3a0', dark: '#176866', soft: '#d5f0ef' },
     copper: { base: '#d8692f', dark: '#8f3f16', soft: '#f8e0d1' },
   };
-  const PHASE_MS = { envelope: 90000, pick: 60000, result: 25000 };
   const colorKey = (seat) => SW.COLORS[seat];
   const pal = (seat) => PAL[colorKey(seat)] || PAL.crimson;
   const sealSrc = (seat) => `assets/seal${seat}.webp`;
@@ -42,7 +41,6 @@
   const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
   const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* 저장 공간 없음 */ } };
   const rid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
-  const rand = (a, b) => a + Math.random() * (b - a);
   function makeCode() {
     const A = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
     let s = '';
@@ -58,11 +56,6 @@
   }
   const fmtTime = (sec) => Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
   const fmtDate = (t) => { const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
-  function randomBankWord(lang, usedNorms, secret) {
-    const li = lang === 'en' ? 1 : 0;
-    const opts = BANK.map((p) => p[li]).filter((w) => !usedNorms.has(SW.norm(w)) && SW.norm(w) !== SW.norm(secret));
-    return opts[Math.floor(Math.random() * opts.length)];
-  }
 
   // ───────── 소리 (WebAudio로 즉석 합성) ─────────
   const Sound = {
@@ -153,476 +146,26 @@
       app.llm = data && data.ok ? data : null;
     } catch (e) { app.llm = null; }
     app.llmChecked = true;
+    if (app.llm && app.llm.cloud) await checkToken();
     renderLlm();
   }
 
-  // ───────── 게임 진행자: 방장 브라우저에서만 돈다 ─────────
-  // seats[i] = null(빈 자리) | { name, cid, bot }
-  // referee: 이 브라우저는 판정만 하고 자리를 차지하지 않는다. 사람은 모두 참가자로 들어오고,
-  //          가장 앞 자리의 연결된 사람이 '진행자'(설정·봇·시작·대기실로)를 맡는다.
-  class GameHost {
-    constructor(o) {
-      this.code = o.code || '';
-      this.referee = !!o.referee;
-      this.saveKey = o.saveKey || K.host;
-      this.settings = SW.cleanSettings(o.settings);
-      this.n = this.referee ? REF_SEATS : this.settings.players;
-      this.seats = new Array(this.n).fill(null);
-      if (!this.referee) this.seats[0] = { name: o.myName || '', cid: 'host', bot: false };
-      this.net = o.net || null;      // { send(seat, msg), connected(seat) }
-      this.onLocal = o.onLocal;
-      this.persistOn = !!o.persist;
-      this.bots = {};
-      this.state = null;
-      this.games = 0;
-      this.deadline = 0;
-      this.pausedLeft = null;
-      this.pauses = {};
-      this.turnKey = '';
-      this.rematch = [];
-      this.jobs = {};
-      this.dead = false;
-      this.lastTick = Date.now();
-      this.untick = Ticker.add(() => this.tick());
-    }
-    static fromSave(data, o) {
-      const h = new GameHost(Object.assign({}, o, { code: data.code, settings: data.settings, myName: data.seats[0] && data.seats[0].name, referee: !!data.referee }));
-      h.seats = data.seats.map((s) => (s ? Object.assign({}, s) : null));
-      h.n = h.seats.length;
-      h.seats.forEach((s, i) => { if (s && s.bot) h.bots[i] = new BotSeat(h, i); });
-      h.state = data.state;
-      SW.recover(h.state);
-      h.games = data.games || 1;
-      h.rematch = data.rematch || [];
-      h.turnKey = data.turnKey || '';
-      if (h.state && h.state.phase !== 'over') {
-        h.pausedLeft = data.msLeft != null ? Math.max(data.msLeft, 5000) : h.phaseMs();
-        h.updateDisconnectPause(true);
-        if (!h.isPaused()) { h.deadline = Date.now() + h.pausedLeft; h.pausedLeft = null; }
-      }
-      setTimeout(() => h.kick(), 400);
-      return h;
-    }
-    destroy() { this.dead = true; this.untick(); this.bots = {}; }
-
-    isConnected(seat) {
-      const s = this.seats[seat];
-      if (!s) return false;
-      if ((seat === 0 && !this.referee) || s.bot) return true;
-      return !!(this.net && this.net.connected(seat));
-    }
-    humanSeats() { return this.seats.map((s, i) => (s && !s.bot ? i : -1)).filter((i) => i >= 0); }
-    names() { return this.seats.map((s) => (s ? s.name : '')); }
-    allFilled() { return this.seats.every(Boolean); }
-
-    // 진행자: 일반 방은 방장(0), 심판 방은 앞 자리부터 연결된 첫 사람
-    captain() {
-      if (!this.referee) return 0;
-      return this.seats.findIndex((s, i) => s && !s.bot && this.isConnected(i));
-    }
-    onHello(cid, name) {
-      if (!cid || cid === 'host') return -1;
-      const have = this.seats.findIndex((s) => s && !s.bot && s.cid === cid);
-      if (have >= 0) { if (name) this.seats[have].name = name; return have; }
-      if (this.state) {
-        const gone = this.seats.findIndex((s, i) => (this.referee || i > 0) && s && !s.bot && !this.isConnected(i));
-        if (gone < 0) return -1;
-        this.seats[gone].cid = cid;
-        if (name) this.seats[gone].name = name;
-        return gone;
-      }
-      const free = this.seats.findIndex((s) => !s);
-      if (free < 0) return -1;
-      this.seats[free] = { name: name || '', cid, bot: false };
-      return free;
-    }
-    onJoin() {
-      if (this.state) { this.state.names = this.names(); this.updateDisconnectPause(); }
-      else this.push();
-    }
-    onDrop(seat) {
-      if (!this.state) { this.seats[seat] = null; this.push(); return; }
-      this.updateDisconnectPause();
-    }
-    updateDisconnectPause(silent) {
-      const st = this.state;
-      const missing = !!st && st.phase !== 'over' && this.humanSeats().some((i) => !this.isConnected(i));
-      if (silent) { if (missing) this.pauses.disconnect = true; else delete this.pauses.disconnect; return; }
-      this.setPause('disconnect', missing);
-    }
-    addBot() {
-      if (this.state) return;
-      const free = this.seats.findIndex((s) => !s);
-      if (free < 0) return;
-      this.seats[free] = { name: '', cid: 'bot' + free, bot: true };
-      this.bots[free] = new BotSeat(this, free);
-      this.push();
-    }
-    removeBot(seat) {
-      if (this.state || !this.seats[seat] || !this.seats[seat].bot) return;
-      this.seats[seat] = null;
-      delete this.bots[seat];
-      this.push();
-    }
-
-    // 빈 자리를 없애고 앞으로 당긴다(심판 방 시작 전). 참가자 연결과 봇의 자리 번호도 함께 바꾼다.
-    compact() {
-      const occ = this.seats.map((s, i) => (s ? i : -1)).filter((i) => i >= 0);
-      const map = {};
-      occ.forEach((old, nw) => { map[old] = nw; });
-      this.seats = occ.map((i) => this.seats[i]);
-      const bots = {};
-      for (const k of Object.keys(this.bots)) { const nw = map[k]; if (nw != null) { this.bots[k].seat = nw; bots[nw] = this.bots[k]; } }
-      this.bots = bots;
-      if (this.net && this.net.remap) this.net.remap(map);
-      this.n = this.seats.length;
-    }
-    canStart() {
-      const filled = this.seats.filter(Boolean).length;
-      return this.referee ? filled >= 2 : this.allFilled();
-    }
-    tryStart() {
-      if (this.state || !this.canStart()) return;
-      if (this.referee) {
-        this.compact();
-        this.settings = SW.cleanSettings(Object.assign({}, this.settings, { players: this.n }));
-      }
-      this.startGame();
-    }
-    // 심판 방: 끝난 뒤 대기실로 돌아가 사람을 바꾸거나 설정을 고칠 수 있게
-    toLobby() {
-      if (!this.referee) return;
-      this.state = null;
-      this.compact();
-      while (this.seats.length < REF_SEATS) this.seats.push(null);
-      this.n = this.seats.length;
-      this.rematch = []; this.turnKey = ''; this.deadline = 0; this.pausedLeft = null; this.pauses = {}; this.jobs = {};
-      this.push();
-    }
-
-    startGame() {
-      if (!this.allFilled()) return;
-      this.state = SW.newGame(this.settings, BANK);
-      this.state.names = this.names();
-      this.games++;
-      this.rematch = [];
-      this.turnKey = '';
-      this.jobs = {};
-      delete this.pauses.manual;
-      this.afterAction();
-    }
-
-    busy() { const st = this.state; return !!st && !!(st.pending || st.closing || st.judging); }
-    phaseMs() {
-      const st = this.state;
-      if (!st || st.phase === 'over') return 0;
-      if (st.phase === 'hint') return st.settings.hintMin * 60000;
-      if (st.phase === 'guess') return st.settings.guessMin * 60000;
-      return PHASE_MS[st.phase] || 0;
-    }
-    // 시계는 단계·출제자·차가 바뀔 때만 새로 건다(한 차의 힌트 시간은 힌트 여러 개에 걸쳐 흐른다)
-    keyOf(st) { return st ? [st.id, st.phase, st.round, st.oi, st.stage].join(':') : ''; }
-    isPaused() { return Object.keys(this.pauses).length > 0; }
-    afterAction() {
-      const st = this.state;
-      const key = this.keyOf(st);
-      if (key !== this.turnKey) {
-        this.turnKey = key;
-        if (st && st.phase === 'over') delete this.pauses.manual;
-        const ms = this.phaseMs();
-        if (!ms) { this.deadline = 0; this.pausedLeft = null; }
-        else if (this.isPaused()) { this.deadline = 0; this.pausedLeft = ms; }
-        else { this.deadline = Date.now() + ms; this.pausedLeft = null; }
-      }
-      this.push();
-      this.kick();
-    }
-    setPause(reason, on, by) {
-      const was = this.isPaused();
-      if (on) this.pauses[reason] = by == null ? true : by;
-      else delete this.pauses[reason];
-      const now = this.isPaused();
-      if (!was && now && this.deadline) { this.pausedLeft = Math.max(0, this.deadline - Date.now()); this.deadline = 0; }
-      if (was && !now && this.pausedLeft != null) { this.deadline = Date.now() + Math.max(this.pausedLeft, 3000); this.pausedLeft = null; }
-      this.push();
-    }
-    msLeft() {
-      if (this.pausedLeft != null) return this.pausedLeft;
-      return this.deadline ? Math.max(0, this.deadline - Date.now()) : 0;
-    }
-    tick() {
-      const now = Date.now(), gap = now - this.lastTick;
-      this.lastTick = now;
-      if (!this.state || !this.deadline) return;
-      // 기기가 잠들었던 시간, AI가 판정하는 시간은 빼 준다
-      if (gap > 3000) { this.deadline += gap; this.push(); return; }
-      if (this.busy()) { this.deadline += gap; return; }
-      if (now >= this.deadline) this.onTimeout();
-    }
-    onTimeout() {
-      const st = this.state;
-      this.deadline = 0;
-      try {
-        switch (st.phase) {
-          case 'envelope': case 'pick': SW.autoSetup(st); break;
-          case 'hint': SW.hintTimeout(st); break;
-          case 'guess': this.runJudge(); return;
-          case 'result': SW.next(st); break;
-        }
-      } catch (e) { console.error(e); }
-      this.afterAction();
-    }
-    readyNeeded() { return this.humanSeats().filter((i) => this.isConnected(i)); }
-
-    // 비동기 일(가장 가까운 말 찾기, 채점)을 걸어야 하면 건다
-    kick() {
-      const st = this.state;
-      if (!st || this.dead) return;
-      if (st.phase === 'hint' && st.closing === 'top' && !this.jobs.top) this.runTop(st);
-      if (st.phase === 'guess' && !st.judging && !this.jobs.judge && SW.allGuessed(st)) this.runJudge();
-    }
-
-    async scoreHint(st, seat, w) {
-      try {
-        const res = await api('api/score', {
-          secret: st.cur.secret, words: [w], lang: st.settings.wordLang,
-          anchors: st.board.map((b) => ({ w: b.w, s: b.s })),
-        });
-        if (this.state !== st || this.dead) return;
-        const out = SW.applyScore(st, w, res && res.r && res.r[0]);
-        if (out === 'noun') this.sendTo(seat, { t: 'err', code: 'notNoun' });
-        else if (out === 'same') this.sendTo(seat, { t: 'err', code: 'sameWord' });
-        this.afterAction();
-      } catch (e) {
-        if (this.state !== st || this.dead) return;
-        console.warn('score failed', e);
-        SW.clearPending(st);
-        this.sendTo(seat, { t: 'err', code: e.code === 'limit' ? 'limit' : 'llm' });
-        this.push();
-      }
-    }
-    async runTop(st) {
-      this.jobs.top = true;
-      let rec = null;
-      const exclude = st.board.map((b) => b.w);
-      for (let i = 0; i < 2 && !rec; i++) {
-        try { rec = await api('api/top', { secret: st.cur.secret, exclude, lang: st.settings.wordLang }); } catch (e) { console.warn('top failed', e); if (e.code === 'limit') break; }
-      }
-      this.jobs.top = false;
-      if (this.state !== st || this.dead) return;
-      SW.applyTop(st, rec);
-      this.afterAction();
-    }
-    async runJudge() {
-      const st = this.state;
-      const j = SW.beginJudge(st);
-      if (!j) return;
-      this.jobs.judge = true;
-      this.push();
-      const correct = j.exact.slice();
-      if (j.ask.length) {
-        try {
-          const res = await api('api/match', { secret: st.cur.secret, guesses: j.ask.map((s) => st.guesses[s]), lang: st.settings.wordLang });
-          j.ask.forEach((s, i) => { correct[s] = !!(res.same && res.same[i]); });
-        } catch (e) { console.warn('match failed', e); }
-      }
-      this.jobs.judge = false;
-      if (this.state !== st || this.dead) return;
-      SW.applyJudge(st, correct);
-      this.afterAction();
-    }
-
-    handle(seat, m) {
-      if (!m || typeof m !== 'object') return;
-      const st = this.state;
-      try {
-        const lead = seat === this.captain();
-        switch (m.t) {
-          case 'cfg':
-            if (st || !lead || !(m.k in SW.OPTIONS) || m.k === 'players') return;
-            this.settings = SW.cleanSettings(Object.assign({}, this.settings, { [m.k]: m.v }));
-            if (this.referee) save(K.refSettings, this.settings);
-            this.push();
-            break;
-          case 'addBot':
-            if (lead) this.addBot();
-            break;
-          case 'removeBot':
-            if (lead) this.removeBot(+m.seat);
-            break;
-          case 'start':
-            if (lead) this.tryStart();
-            break;
-          case 'toLobby':
-            if (lead && st && st.phase === 'over') this.toLobby();
-            break;
-          case 'env':
-            if (!st) return;
-            SW.applyEnvelope(st, seat, m.i);
-            this.afterAction();
-            break;
-          case 'pick':
-            if (!st) return;
-            SW.applyPick(st, seat, String(m.w || ''));
-            this.afterAction();
-            break;
-          case 'hint': {
-            if (!st) return;
-            const w = SW.checkHint(st, seat, String(m.w || '').slice(0, 60));
-            this.push();
-            this.scoreHint(st, seat, w);
-            break;
-          }
-          case 'guess':
-            if (!st) return;
-            SW.applyGuess(st, seat, String(m.w == null ? '' : m.w).slice(0, 60));
-            this.afterAction();
-            break;
-          case 'ready':
-            if (!st || st.phase !== 'result') return;
-            st.ready[seat] = true;
-            if (this.readyNeeded().every((i) => st.ready[i])) SW.next(st);
-            this.afterAction();
-            break;
-          case 'pause':
-            if (st && st.phase !== 'over') this.setPause('manual', !!m.on, seat);
-            break;
-          case 'rematch':
-            if (!st || st.phase !== 'over') return;
-            this.rematch[seat] = true;
-            if (this.humanSeats().every((i) => this.rematch[i])) this.startGame();
-            else this.push();
-            break;
-          case 'emote':
-            if (EMOTES.includes(m.e)) this.seats.forEach((s, i) => { if (s && i !== seat) this.sendTo(i, { t: 'emote', e: m.e, from: seat }); });
-            break;
-        }
-      } catch (e) {
-        if (e instanceof SW.RuleError) this.sendTo(seat, { t: 'err', code: e.code });
-        else console.error(e);
-      }
-    }
-
-    sendTo(seat, msg) {
-      if (seat === 0 && !this.referee) this.onLocal(msg);
-      else if (this.bots[seat]) this.bots[seat].send(msg);
-      else if (this.net) this.net.send(seat, msg);
-    }
-    message(seat) {
-      const common = {
-        code: this.code, me: seat, n: this.n, referee: this.referee, captain: this.captain(),
-        seats: this.seats.map((s, i) => (s ? { name: s.name, bot: !!s.bot, here: this.isConnected(i) } : null)),
-      };
-      if (!this.state) return Object.assign(common, { t: 'lobby', settings: this.settings });
-      return Object.assign(common, {
-        t: 'view',
-        view: SW.viewFor(this.state, seat),
-        msLeft: this.msLeft(),
-        phaseMs: this.phaseMs(),
-        paused: this.isPaused(),
-        pauses: Object.assign({}, this.pauses),
-        frozen: this.busy(),
-        rematch: this.seats.map((_, i) => !!this.rematch[i]),
-      });
-    }
-    // 심판 화면용: 남의 단어 없이 공개 정보만
-    refMessage() {
-      const st = this.state;
-      return {
-        t: 'ref', code: this.code, n: this.n, captain: this.captain(), settings: this.settings,
-        seats: this.seats.map((s, i) => (s ? { name: s.name, bot: !!s.bot, here: this.isConnected(i) } : null)),
-        paused: this.isPaused(), msLeft: this.msLeft(), busy: this.busy(),
-        game: st ? { phase: st.phase, round: st.round, oi: st.oi, stage: st.stage, hider: st.hider, scores: st.scores.slice(), turns: st.turns.length, total: st.n * SW.ROUNDS, result: st.result } : null,
-      };
-    }
-    push() {
-      this.seats.forEach((s, i) => { if (s) this.sendTo(i, this.message(i)); });
-      if (this.referee) this.onLocal(this.refMessage());
-      if (this.persistOn) this.persist();
-    }
-    persist() {
-      save(this.saveKey, {
-        referee: this.referee,
-        code: this.code, settings: this.settings, seats: this.seats, state: this.state, games: this.games,
-        rematch: this.rematch, turnKey: this.turnKey, msLeft: this.msLeft(), savedAt: Date.now(),
-      });
-    }
+  // ───────── 클라우드: 방장 비밀번호로 받은 30일짜리 표 ─────────
+  function cloudToken() {
+    const t = load(K.cloudToken, null);
+    return t && t.token && t.exp > Date.now() ? t.token : null;
+  }
+  async function checkToken() {
+    const token = cloudToken();
+    if (!token) return;
+    try {
+      const r = await relayPost('cloud/me', { token });
+      if (!r.ok) localStorage.removeItem(K.cloudToken);
+    } catch (e) { /* 다음에 방을 열 때 다시 확인한다 */ }
   }
 
-  // ───────── 봇 자리: 방장 브라우저 안에서 돌고, 힌트·답은 AI에게 묻는다 ─────────
-  class BotSeat {
-    constructor(host, seat) { this.host = host; this.seat = seat; this.done = new Set(); this.fails = 0; this.tk = ''; }
-    send(m) {
-      const h = this.host, seat = this.seat;
-      if (m.t === 'err') {
-        this.fails++;
-        setTimeout(() => { if (h.bots[seat] === this && h.state && !h.dead) this.send(h.message(seat)); }, 500);
-        return;
-      }
-      if (m.t !== 'view') return;
-      const v = m.view;
-      const tk = `${v.id}:${v.round}:${v.oi}:${v.stage}`;
-      if (tk !== this.tk) { this.tk = tk; this.fails = 0; }
-      const once = (key, ms, fn) => {
-        if (this.done.has(key)) return;
-        this.done.add(key);
-        setTimeout(() => {
-          if (h.bots[seat] !== this || h.dead || !h.state || h.state.id !== v.id) return;
-          if (h.isPaused()) { this.done.delete(key); setTimeout(() => this.send(h.message(seat)), 1500); return; }
-          Promise.resolve().then(() => fn(SW.viewFor(h.state, seat))).catch((e) => console.warn('bot', e));
-        }, ms);
-      };
-      const stillMine = (pred) => h.bots[seat] === this && !h.dead && h.state && pred(SW.viewFor(h.state, seat));
-
-      if (v.phase === 'envelope' && !v.hasEnv[seat]) {
-        once(`${v.id}:env`, rand(900, 2600), (f) => {
-          if (f.phase !== 'envelope' || f.hasEnv[seat]) return;
-          const free = f.envTaken.map((t, i) => (t < 0 ? i : -1)).filter((i) => i >= 0);
-          h.handle(seat, { t: 'env', i: free[Math.floor(Math.random() * free.length)] });
-        });
-      } else if ((v.phase === 'envelope' || v.phase === 'pick') && v.hasEnv[seat] && !v.picked[seat]) {
-        once(`${v.id}:pick:${v.round}`, rand(1200, 3200), (f) => {
-          if (!f.myEnv || f.picked[seat]) return;
-          const opts = f.myEnv.filter((w) => w !== f.mySecret[0]);
-          h.handle(seat, { t: 'pick', w: opts[Math.floor(Math.random() * opts.length)] });
-        });
-      } else if (v.phase === 'hint' && v.hider === seat && !v.pending && !v.closing) {
-        once(`${tk}:h${v.board.length}:${this.fails}`, rand(2600, 5200), async (f) => {
-          if (f.phase !== 'hint' || f.hider !== seat || f.pending || f.closing) return;
-          let w = '';
-          if (this.fails < 3) {
-            try {
-              const r = await api('api/bot', { kind: 'hint', secret: f.secret, threshold: f.settings.threshold, lang: f.settings.wordLang, hints: f.board.map((b) => ({ w: b.w, s: b.s })) });
-              w = (r && r.w) || '';
-            } catch (e) { /* 아래에서 대신 고른다 */ }
-          }
-          const used = new Set(f.board.map((b) => SW.norm(b.w)));
-          if (!w || used.has(SW.norm(w)) || SW.norm(w) === SW.norm(f.secret)) w = randomBankWord(f.settings.wordLang, used, f.secret);
-          if (!stillMine((g) => g.phase === 'hint' && g.hider === seat && !g.pending && !g.closing)) return;
-          h.handle(seat, { t: 'hint', w });
-        });
-      } else if (v.phase === 'guess' && v.hider !== seat && !v.guessIn[seat] && !v.judging) {
-        once(`${tk}:g`, rand(3500, 8000), async (f) => {
-          if (f.phase !== 'guess' || f.guessIn[seat]) return;
-          const wrong = [];
-          f.stages.forEach((sg) => sg.guesses.forEach((g) => { if (g) wrong.push(g); }));
-          const clue = new Set(f.board.map((b) => SW.norm(b.w)));
-          const bad = new Set(wrong.map(SW.norm));
-          let w = '';
-          try {
-            const r = await api('api/bot', { kind: 'guess', lang: f.settings.wordLang, wrong, hints: f.board.map((b) => ({ w: b.w, s: b.s })) });
-            const opts = ((r && r.g) || []).filter((g) => g && !clue.has(SW.norm(g)) && !bad.has(SW.norm(g)));
-            // 봇이 너무 잘 맞히지 않게 1~3순위 중에서 고른다
-            if (opts.length) { const x = Math.random(); w = opts[x < 0.55 || opts.length === 1 ? 0 : (x < 0.85 || opts.length === 2 ? 1 : 2)]; }
-          } catch (e) { /* 패스 */ }
-          if (!stillMine((g) => g.phase === 'guess' && !g.guessIn[seat] && !g.judging)) return;
-          h.handle(seat, { t: 'guess', w });
-        });
-      } else if (v.phase === 'over' && m.rematch.some(Boolean) && !m.rematch[seat]) {
-        once(v.id + ':re', 700, () => h.handle(seat, { t: 'rematch' }));
-      }
-    }
-  }
+  // ───────── 게임 진행자·봇: host.js (클라우드 서버와 같은 코드) ─────────
+  const { GameHost, BotSeat } = window.SWHost.create({ SW, BANK, api, addTick: (f) => Ticker.add(f), save });
 
   // ───────── PeerJS 연결: 방장 쪽 (참가자 여럿) ─────────
   class HostNet {
@@ -815,6 +358,7 @@
       const res = await fetch('relay/ping', { cache: 'no-store' });
       const data = res.ok ? await res.json() : null;
       app.relay = !!(data && data.ok);
+      app.cloud = !!(data && data.ok && data.cloud);
     } catch (e) { app.relay = false; }
     return app.relay;
   }
@@ -965,6 +509,8 @@
         } catch (e) {
           if (this.stopped) return;
           if (e.status === 404 && !this.ever && this.attempts >= 4) { this.stop(); this.h.onStatus('notfound'); return; }
+          // 클라우드 서버에 방이 없으면 다시 생기지 않는다 (맥 중계는 방장 탭이 돌아오면 다시 열린다)
+          if (e.status === 404 && this.ever && app.cloud && this.attempts >= 3) { this.stop(); this.h.onStatus('gone'); return; }
           this.setStatus(this.ever ? 'reconnecting' : 'connecting');
           await sleep(2000);
         }
@@ -1023,7 +569,8 @@
     needed: false,
     lastTickSec: -1,
     formMode: 'create',
-    llm: null, llmChecked: false, relay: false,
+    llm: null, llmChecked: false, relay: false, cloud: false,
+    authFor: null,
     sort: load(K.sort, 'time') === 'score' ? 'score' : 'time',
     seen: {},
     drafts: {},
@@ -1622,12 +1169,15 @@
     const v = app.view, m = app.msg, el = $('#overlay');
     let html = '';
     const missing = v.phase !== 'over' ? m.seats.map((s, i) => (s && !s.bot && !s.here ? i : -1)).filter((i) => i >= 0) : [];
-    if (app.mode === 'guest' && app.netStatus !== 'connected') {
-      html = `<div class="overlay-card paper"><h2>${tr('ov.lostTitle')}</h2><p>${tr('ov.lostBody')}</p>
+    if (app.mode === 'guest' && app.netStatus === 'gone') {
+      html = `<div class="overlay-card paper"><h2>${tr('ov.goneTitle')}</h2><p>${tr('room.g.gone')}</p>
+        <button class="btn primary" data-act="leave">${tr('btn.leave')}</button></div>`;
+    } else if (app.mode === 'guest' && app.netStatus !== 'connected') {
+      html = `<div class="overlay-card paper"><h2>${tr('ov.lostTitle')}</h2><p>${tr(app.cloud ? 'ov.lostBodyCloud' : 'ov.lostBody')}</p>
         <button class="btn ghost" data-act="leave">${tr('btn.leave')}</button></div>`;
     } else if (missing.length) {
       const names = missing.map(nameHtml).join(', ');
-      html = `<div class="overlay-card paper"><h2>${tr('ov.oppTitle')}</h2><p>${tr(m.seats[0] && !m.seats[0].here ? 'ov.hostBody' : 'ov.oppBody', { names, code: esc(m.code) })}</p></div>`;
+      html = `<div class="overlay-card paper"><h2>${tr('ov.oppTitle')}</h2><p>${tr(!m.referee && m.seats[0] && !m.seats[0].here ? 'ov.hostBody' : 'ov.oppBody', { names, code: esc(m.code) })}</p></div>`;
     } else if (v.phase === 'over' && !app.dismissed[v.id]) {
       const w = winnersOf(v), first = v.result.ranking[0];
       const head = w.includes(v.me) && w.length === 1 ? tr('over.win') : w.length > 1 ? tr('over.tie', { names: w.map(nameHtml).join(', ') }) : tr('over.wonBy', { name: nameHtml(w[0]) });
@@ -1647,6 +1197,7 @@
   // ───────── 로비 ─────────
   function renderLlm() {
     const el = $('#llm-status');
+    if (app.cloud) { renderCloudChip(el); return; }
     if (!app.llmChecked) { el.innerHTML = tr('llm.checking'); el.className = 'llm-chip'; }
     else if (app.llm) { el.innerHTML = tr('llm.ok', { model: esc(app.llm.model) }); el.className = 'llm-chip ok'; }
     else { el.innerHTML = tr('llm.none'); el.className = 'llm-chip none'; }
@@ -1656,6 +1207,23 @@
     $('#resume-btn').disabled = off;
     $('#ref-btn').hidden = off;
     if (off && !$('#settings-form').hidden) $('#settings-form').hidden = true;
+  }
+
+  function renderCloudChip(el) {
+    const authed = !!cloudToken();
+    if (!app.llmChecked) { el.innerHTML = tr('llm.checking'); el.className = 'llm-chip'; }
+    else if (!app.llm) { el.innerHTML = tr('cloud.down'); el.className = 'llm-chip none'; }
+    else {
+      el.innerHTML = tr('llm.ok', { model: esc(app.llm.model) }) + ' · '
+        + (authed ? `${tr('cloud.authed')} <button class="link" data-act="cloud-logout">${tr('cloud.logout')}</button>` : tr('cloud.need'));
+      el.className = 'llm-chip ok';
+    }
+    const off = !app.llm;
+    $('#create-btn').disabled = off;
+    $('#solo-btn').disabled = off;
+    $('#ref-btn').hidden = true;
+    $('#resume-card').hidden = true;
+    if (off) hideForms();
   }
 
   // ───────── 대기실 ─────────
@@ -1703,7 +1271,7 @@
     } else if (ref && app.netStatus === 'connected' && m) {
       status = lead ? tr('room.refLead', { a: filled }) : tr('room.refWait', { name: m.captain >= 0 ? esc(nameOf(m.captain)) : '…', a: filled });
     } else {
-      status = ['connecting', 'connected', 'reconnecting', 'notfound', 'full', 'blocked'].includes(app.netStatus)
+      status = ['connecting', 'connected', 'reconnecting', 'notfound', 'full', 'blocked', 'gone'].includes(app.netStatus)
         ? tr('room.g.' + app.netStatus) : tr('room.g.default');
     }
     $('#room-status').innerHTML = status;
@@ -1849,7 +1417,7 @@
     const net = makeHostNet(code);
     app.net = net;
     const data = load(K.ref, null);
-    const o = { net, onLocal: onRefMessage, persist: true, referee: true, saveKey: K.ref };
+    const o = { net, onLocal: onRefMessage, persist: true, referee: true, saveKey: K.ref, onSettings: (s) => save(K.refSettings, s) };
     if (data && data.state && data.state.phase !== 'over' && data.code === code && Date.now() - data.savedAt < 24 * 3600 * 1000) {
       app.host = GameHost.fromSave(data, o);
     } else {
@@ -1951,7 +1519,7 @@
 
   function leave() {
     const v = app.view;
-    const inGame = v && v.phase !== 'over' && app.mode !== 'solo';
+    const inGame = v && v.phase !== 'over' && app.mode !== 'solo' && app.netStatus !== 'gone';
     if (inGame && !confirm(tr(app.mode === 'host' ? 'confirm.leaveHost' : 'confirm.leaveGuest'))) return;
     if (app.mode === 'host' && (!v || v.phase === 'over')) localStorage.removeItem(K.host);
     if (app.mode === 'referee') {
@@ -1983,8 +1551,9 @@
     const k = app.formMode === 'solo' ? 'Solo' : app.formMode === 'referee' ? 'Ref' : 'Room';
     $('#settings-title').textContent = tr('set.title' + k);
     $('#settings-submit').textContent = tr('set.submit' + k);
-    $('#settings-note').textContent = tr('set.note' + k);
-    $('#players-field').hidden = app.formMode === 'referee';
+    $('#settings-note').textContent = tr(app.cloud && k === 'Room' ? 'set.noteCloud' : 'set.note' + k);
+    // 심판 방·클라우드 방은 들어온 사람 수로 인원이 정해진다
+    $('#players-field').hidden = app.formMode === 'referee' || (app.cloud && app.formMode === 'create');
   }
 
   function setLang(l) {
@@ -2002,14 +1571,58 @@
     }
   }
 
-  function hideForms() { $('#settings-form').hidden = true; $('#join-form').hidden = true; }
+  function hideForms() { $('#settings-form').hidden = true; $('#join-form').hidden = true; $('#auth-form').hidden = true; }
   function showSettings(mode) {
-    if (!app.llm) { toast(tr('toast.noLlm'), 'err'); return; }
+    if (!app.llm) { toast(tr(app.cloud ? 'cloud.down' : 'toast.noLlm'), 'err'); return; }
+    if (app.cloud && !cloudToken()) { showAuth(mode); return; }
     app.formMode = mode;
     $('#join-form').hidden = true;
+    $('#auth-form').hidden = true;
     $('#settings-form').hidden = false;
     setSettingsLabels();
     $('#settings-form').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  // ───────── 클라우드: 방장 비밀번호 · 방 열기 ─────────
+  function showAuth(mode) {
+    app.authFor = mode;
+    $('#settings-form').hidden = true;
+    $('#join-form').hidden = true;
+    $('#auth-form').hidden = false;
+    $('#auth-pass').value = '';
+    $('#auth-pass').focus();
+  }
+  async function submitAuth() {
+    const pw = $('#auth-pass').value;
+    if (!pw.trim()) { $('#auth-pass').focus(); return; }
+    const btn = $('#auth-submit');
+    btn.disabled = true;
+    try {
+      const r = await relayPost('cloud/login', { password: pw });
+      save(K.cloudToken, { token: r.token, exp: r.exp });
+      $('#auth-pass').value = '';
+      toast(tr('cloud.authOk'));
+      renderLlm();
+      showSettings(app.authFor || 'create');
+    } catch (e) {
+      const key = e.status === 401 ? 'cloud.wrong' : e.status === 429 ? 'cloud.slow' : e.status === 503 ? 'cloud.off' : 'cloud.netErr';
+      toast(tr(key), 'err');
+      $('#auth-pass').select();
+    } finally { btn.disabled = false; }
+  }
+  async function createCloudRoom(settings, solo) {
+    const token = cloudToken();
+    if (!token) { showAuth(solo ? 'solo' : 'create'); return; }
+    const btn = $('#settings-submit');
+    btn.disabled = true;
+    try {
+      const r = await relayPost('cloud/create', { token, settings, solo: !!solo });
+      hideForms();
+      startJoiningNow(r.code);
+    } catch (e) {
+      if (e.status === 401) { localStorage.removeItem(K.cloudToken); renderLlm(); toast(tr('cloud.again'), 'err'); showAuth(solo ? 'solo' : 'create'); }
+      else toast(tr(e.status === 503 ? 'cloud.busy' : 'cloud.netErr'), 'err');
+    } finally { btn.disabled = false; }
   }
 
   // ───────── 모달 ─────────
@@ -2062,6 +1675,7 @@
     'show-referee': () => showSettings('referee'),
     'show-join': () => { $('#settings-form').hidden = true; $('#join-form').hidden = false; $('#join-code').focus(); },
     'hide-forms': hideForms,
+    'cloud-logout': () => { localStorage.removeItem(K.cloudToken); hideForms(); renderLlm(); },
     'resume': () => { save(K.name, myName()); resumeHosting(); },
     'discard-resume': () => { if (confirm(tr('confirm.discard'))) { localStorage.removeItem(K.host); refreshResume(); } },
     'rules': () => { $('#menu').hidden = true; openModal(tr('rules')); },
@@ -2144,10 +1758,12 @@
     const settings = readSettingsForm();
     save(K.settings, settings);
     save(K.name, myName());
+    if (app.cloud) { createCloudRoom(settings, app.formMode === 'solo'); return; }
     if (app.formMode === 'solo') startSolo(settings);
     else if (app.formMode === 'referee') { save(K.refSettings, settings); startReferee(settings); }
     else startHosting(settings);
   });
+  $('#auth-form').addEventListener('submit', (e) => { e.preventDefault(); save(K.name, myName()); submitAuth(); });
   $('#join-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const code = $('#join-code').value.trim().toUpperCase();
@@ -2169,7 +1785,8 @@
   renderLlm();
   app.relayReady = checkRelay();
   const wantRef = new URLSearchParams(location.search).has('referee');
-  Promise.all([checkLlm(), app.relayReady]).then(() => { if (wantRef && app.llm && app.mode === 'lobby') startReferee(null); });
+  // 클라우드 판인지 먼저 알아야 칩·버튼을 맞게 그린다
+  app.relayReady.then(() => checkLlm()).then(() => { if (wantRef && app.llm && !app.cloud && app.mode === 'lobby') startReferee(null); });
   const joinParam = (new URLSearchParams(location.search).get('join') || '').toUpperCase();
   if (/^[A-Z0-9]{4}$/.test(joinParam)) {
     $('#join-code').value = joinParam;

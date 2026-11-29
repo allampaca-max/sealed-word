@@ -197,56 +197,11 @@ def llm_json(system, user, temperature=0.0, max_tokens=700, tag="-"):
 
 # ───────────────────────── 프롬프트 ─────────────────────────
 
-SCORE_SYS = """You are the similarity judge of a party word game (like Semantle, but judged by you).
-A player hides a SECRET noun. Another player offers HINT words. Score how similar/related each hint is to the secret, 0-100.
-Judge with three lenses and combine them:
- 1) meaning - overlap of dictionary definition and conceptual features;
- 2) context - how often the two words show up together in the same sentence or situation;
- 3) relation - how directly they are linked (synonym, kind-of, part-of, cause/effect, typical place/use, iconic association).
-Scale (be consistent and strict):
- 100 = the same word (never give 100 otherwise)
- 93-99 = near-synonym, or practically the same concept
- 85-92 = extremely strong, iconic link (what most people would say first)
- 70-84 = clearly and closely related
- 50-69 = related, same topic
- 30-49 = loose or indirect link
- 10-29 = weak link
- 0-9 = unrelated
-Hints may be in any language and may be proper nouns (people, places, titles, brands are fine).
-For each hint also report:
- noun: true if it is, or can be used as, a noun or noun phrase - proper nouns count, and so do Korean noun stems such as 투명, 행복, 공부
-   (they are nouns in the dictionary even though 투명하다 is an adjective). false only for words given in verb/adjective/adverb form
-   (달리다, 예쁜, 빨리), whole sentences, or gibberish.
- same: true ONLY if the hint is literally the secret word: identical apart from spacing/case/punctuation, a plural or other inflection of it,
-   or the dictionary translation of the secret into another language (e.g. secret 우산 / hint umbrella).
-   A DIFFERENT word with a similar meaning in the same language (synonym, slang, nickname, abbreviation, compound) is NOT same:
-   score it normally (often 90-99) with same=false.
-Return JSON: {"r":[{"w":"<hint as given>","noun":true,"same":false,"m":0-100,"c":0-100,"l":0-100,"s":0-100}, ...]} in the same order as the hints.
-m, c, l are your three lens scores; s is your overall score."""
-
-TOP_SYS = """You help run a word-association game. Given a SECRET noun, list the words most similar or related to it, best first.
-Rules: single common nouns in the requested language; never the secret itself, never a spelling variant, inflection or translation of it,
-never a compound word or phrase that contains the secret; never any word from the EXCLUDE list.
-Put near-synonyms and the most iconic associations first.
-Return JSON: {"w":["...","...", ...]} with exactly 8 words."""
-
-MATCH_SYS = """You referee a word-guessing game. For each GUESS decide whether it names the SECRET word.
-Count as the same: identical apart from spacing, case or punctuation; singular/plural or other inflection; an accepted spelling variant;
-an obvious typo of the secret that is not itself a different real word; or a direct translation of the secret into another language with the same meaning.
-Do NOT count synonyms, related words, broader or narrower words, or compounds.
-Return JSON: {"same":[true/false, ...]} in the same order as the guesses."""
-
-BOT_GUESS_SYS = """You are a player in a word-guessing party game. A secret common noun is hidden.
-You see clue words with similarity scores (0-100) to the secret; 100 would be the secret itself, 85+ is an extremely strong link.
-Some clues were chosen to mislead, so weigh the high-scoring clues most, and think about what single word sits closest to all of them.
-Return JSON: {"g":["best guess","second","third"]} - single nouns in the requested language, not any clue word and not any already-wrong guess."""
-
-BOT_HINT_SYS = """You are the hider in a word game. You know the SECRET noun. You must offer one clue word (a noun; proper nouns allowed) at a time.
-Each clue gets a similarity score to the secret (0-100). Your hint turn ends early, in your favor, once a clue reaches the TARGET score.
-So aim for a clue that should reach the target yet keeps the secret ambiguous - strongly tied to the secret but also to other words.
-Never use the secret itself, its spelling variants, inflections, translations, or ANY word that contains the secret's letters inside it
-(secret 사다리 -> 사다리차 is forbidden; secret ladder -> stepladder is forbidden). Never repeat a used clue.
-Return JSON: {"w":"<one clue>"}"""
+# server.py와 클라우드 서버(cloud/llm.js)가 같은 프롬프트를 쓴다
+with open(os.path.join(ROOT, "prompts.json"), encoding="utf-8") as _f:
+    _P = json.load(_f)
+SCORE_SYS, TOP_SYS, MATCH_SYS = _P["SCORE_SYS"], _P["TOP_SYS"], _P["MATCH_SYS"]
+BOT_GUESS_SYS, BOT_HINT_SYS = _P["BOT_GUESS_SYS"], _P["BOT_HINT_SYS"]
 
 
 def lang_name(lang):
@@ -569,7 +524,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0]
-        if path in ("/cache.json", "/cache.json.tmp", "/server.py") or path.startswith("/.") or "/." in path:
+        if path in ("/cache.json", "/cache.json.tmp", "/server.py", "/prompts.json") or path.startswith("/cloud/") or path.startswith("/.") or "/." in path:
             return self._json(404, {"error": "not found"})
         if path == "/relay/ping":
             return self._json(200, {"ok": True})
