@@ -9,7 +9,7 @@
  *
  * 환경변수
  *   PORT(8080) HOST(0.0.0.0)
- *   GEMINI_API_KEY  HOST_PASS_HASH (Secret Manager)   GEMINI_MODEL(gemini-3.5-flash-lite)  MAX_CALLS_DAY(3000)
+ *   GEMINI_API_KEY  HOST_PASS_HASH (Secret Manager)   GEMINI_MODEL(gemini-3.5-flash-lite)  MAX_CALLS_DAY(3000)  ROOM_MAX_CALLS(3000)
  *   DEV_PASSWORD    로컬 시험용. HOST=127.0.0.1이고 HOST_PASS_HASH가 없을 때만 쓴다.
  *
  * 인스턴스는 하나만 (--max-instances 1). 방은 메모리에만 있어서, 서버가 다시 뜨면 진행 중인 방은 사라진다.
@@ -33,7 +33,7 @@ const POLL_MS = 10000;          // 한 번 기다리는 최대 시간
 const GUEST_TTL = 16000;        // 이만큼 소식이 없으면 나간 것으로 본다
 const MAX_GUESTS = 16;          // 한 방에 동시에 붙을 수 있는 연결
 const MAX_ROOMS = 12;
-const ROOM_MAX_CALLS = 900;     // 한 방이 부를 수 있는 AI 호출
+const ROOM_MAX_CALLS = +process.env.ROOM_MAX_CALLS || 3000;  // 한 방이 부를 수 있는 AI 호출 (5인 한 판에 150~360번)
 const IDLE_LOBBY = 30 * 60e3;   // 아무도 없는 대기실은 30분 뒤 닫는다
 const IDLE_GAME = 3 * 3600e3;   // 아무도 없는 진행 중 방은 3시간 뒤
 const BODY_MAX = 64 * 1024;
@@ -333,7 +333,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' || req.method === 'HEAD') {
       if (p === '/relay/ping') return sendJson(res, 200, { ok: true, cloud: true });
       if (p === '/api/health') {
-        return sendJson(res, 200, { ok: llm.ready(), cloud: true, provider: 'gemini', model: llm.MODEL, auth: auth.enabled });
+        return sendJson(res, 200, { ok: llm.ready(), cloud: true, provider: 'gemini', model: llm.MODEL, auth: auth.enabled, rooms: rooms.size });
       }
       if (p === '/healthz') return sendJson(res, 200, { ok: true, rooms: rooms.size });
       const item = STATIC.get(p);
