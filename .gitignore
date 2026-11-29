@@ -1,0 +1,6 @@
+cache.json
+assets/src/*.log
+.claude/
+cache.json.tmp
+__pycache__/
+.DS_Store

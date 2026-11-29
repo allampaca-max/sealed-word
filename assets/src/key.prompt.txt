@@ -1,0 +1,11 @@
+Use your built-in image generation tool. Transparent background: false.
+
+Create ONE finished wide landscape key-art illustration, approximately 1536 x 1024 pixels (3:2 landscape), for an original party word game called Sealed Word, where each player hides a secret word inside a wax-sealed envelope and the others try to guess it from clue words and how close each clue is. Do NOT render the game name or any text.
+Asset type: game key art for a lobby screen.
+Scene: a moody, elegant top-down-ish three-quarter view of a dark midnight-navy cloth desk at night, lit by a single warm brass desk lamp from the upper right. On the desk: five or six cream paper envelopes closed with glossy wax seals in different jewel colors (crimson, navy blue, forest green, mustard gold, plum purple, teal), one envelope slightly open with the corner of a folded paper slip peeking out, a few small torn paper word slips whose writing is only abstract ink squiggles (never legible letters), a brass magnifying glass, a black fountain pen, a stick of red sealing wax, and faint glowing thin golden lines connecting some slips like a constellation, suggesting hidden links between words.
+Palette: deep ink navy and charcoal, warm cream paper, brass gold highlights, jewel-tone wax.
+Style: high-quality painterly digital illustration with a cinematic mystery mood, soft shadows, rich textures (paper fibers, glossy wax), shallow depth of field.
+Composition: keep the entire left third darker, quieter and emptier (plain navy cloth fading into shadow) for a future title overlay. Place the envelopes and objects in the right two-thirds.
+Constraints: exactly one image; no humans, no hands; no text, letters, numbers, digits, logos, watermarks or borders anywhere (all writing is abstract squiggles only).
+
+Save the final image as a PNG file at: ./key.png (in the current working directory). Then reply with just the saved path.

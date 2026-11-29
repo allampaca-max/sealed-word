@@ -1,0 +1,6 @@
+Use your built-in image generation tool. Transparent background: false.
+
+Create ONE landscape image, approximately 1536 x 1024 pixels, that is a top-down flat photograph of a deep midnight-navy bookbinding cloth (fine linen weave) surface for a game table background. Uniform even color, subtle woven fiber texture, a very gentle soft vignette toward the edges, calm and low contrast so cream paper cards and text can sit on top of it.
+Constraints: no objects, no seams, no folds, no stitching, no patterns, no text, no watermark.
+
+Save the final image as a PNG file at: ./desk.png (in the current working directory). Then reply with just the saved path.

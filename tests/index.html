@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>봉인 단어 규칙 테스트</title>
+<style>body { font: 15px/1.5 system-ui, sans-serif; background: #101626; color: #efe5cf; padding: 24px; } pre { white-space: pre-wrap; }</style>
+<h1>봉인 단어 규칙 테스트</h1>
+<pre id="out"></pre>
+<script>
+  window.print = (s) => { document.getElementById('out').textContent += s + '\n'; };
+</script>
+<script src="../words.js"></script>
+<script src="../engine.js"></script>
+<script src="engine.test.js"></script>

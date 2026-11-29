@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#121a2e">
+<title>봉인 단어 · Sealed Word</title>
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=IBM+Plex+Sans+KR:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ───────── 로비 ───────── -->
+<section id="lobby" class="screen">
+  <header class="hero">
+    <img class="hero-art" src="assets/key.jpg" alt="">
+    <div class="lang-toggle" role="group" data-i18n-aria="lang.label">
+      <button type="button" data-act="lang" data-lang="ko">한국어</button>
+      <button type="button" data-act="lang" data-lang="en">English</button>
+    </div>
+    <div class="hero-copy">
+      <div class="eyebrow" data-i18n="hero.eyebrow">2~7인 단어 추리 게임</div>
+      <h1 data-i18n="game.name">봉인 단어</h1>
+      <p class="sub" data-i18n="hero.sub"></p>
+    </div>
+  </header>
+
+  <div class="lobby-body">
+    <div class="llm-chip" id="llm-status"></div>
+
+    <div class="card resume" id="resume-card" hidden>
+      <div><b><span data-i18n="resume.label">진행 중인 방</span> <span id="resume-code"></span></b><br><small id="resume-meta"></small></div>
+      <div class="row">
+        <button class="btn primary" data-act="resume" id="resume-btn" data-i18n="resume.go">이어하기</button>
+        <button class="btn ghost" data-act="discard-resume" data-i18n="resume.discard">버리기</button>
+      </div>
+    </div>
+
+    <label class="field name-field">
+      <span data-i18n="name.label">내 이름</span>
+      <input id="name" maxlength="12" data-i18n-ph="name.ph" autocomplete="nickname">
+    </label>
+
+    <div class="choices">
+      <button class="choice primary" data-act="show-create" id="create-btn"><b data-i18n="choice.create">방 만들기</b><small data-i18n="choice.createSub"></small></button>
+      <button class="choice" data-act="show-join"><b data-i18n="choice.join">참가하기</b><small data-i18n="choice.joinSub"></small></button>
+      <button class="choice" data-act="show-solo" id="solo-btn"><b data-i18n="choice.solo">봇과 연습</b><small data-i18n="choice.soloSub"></small></button>
+      <button class="choice referee" data-act="show-referee" id="ref-btn" hidden><b data-i18n="choice.referee">이 맥은 심판만</b><small data-i18n="choice.refereeSub"></small></button>
+    </div>
+
+    <form id="settings-form" class="card" hidden>
+      <h2 id="settings-title"></h2>
+      <fieldset class="seg-field" id="players-field">
+        <legend data-i18n="set.players">인원</legend>
+        <div class="seg">
+          <label><input type="radio" name="players" value="2"><span>2<i data-i18n="unit.ppl">인</i></span></label>
+          <label><input type="radio" name="players" value="3"><span>3<i data-i18n="unit.ppl">인</i></span></label>
+          <label><input type="radio" name="players" value="4" checked><span>4<i data-i18n="unit.ppl">인</i></span></label>
+          <label><input type="radio" name="players" value="5"><span>5<i data-i18n="unit.ppl">인</i></span></label>
+          <label><input type="radio" name="players" value="6"><span>6<i data-i18n="unit.ppl">인</i></span></label>
+          <label><input type="radio" name="players" value="7"><span>7<i data-i18n="unit.ppl">인</i></span></label>
+        </div>
+      </fieldset>
+      <fieldset class="seg-field">
+        <legend data-i18n="set.wordLang">봉투 단어</legend>
+        <div class="seg">
+          <label><input type="radio" name="wordLang" value="ko" checked><span data-i18n="lang.ko">한국어</span></label>
+          <label><input type="radio" name="wordLang" value="en"><span data-i18n="lang.en">English</span></label>
+        </div>
+      </fieldset>
+      <fieldset class="seg-field">
+        <legend data-i18n="set.hintMin">힌트 시간</legend>
+        <div class="seg">
+          <label><input type="radio" name="hintMin" value="5"><span>5<i data-i18n="unit.min">분</i></span></label>
+          <label><input type="radio" name="hintMin" value="10" checked><span>10<i data-i18n="unit.min">분</i></span></label>
+          <label><input type="radio" name="hintMin" value="15"><span>15<i data-i18n="unit.min">분</i></span></label>
+        </div>
+      </fieldset>
+      <fieldset class="seg-field">
+        <legend data-i18n="set.maxHints">힌트 개수</legend>
+        <div class="seg">
+          <label><input type="radio" name="maxHints" value="5"><span>5<i data-i18n="unit.count">개</i></span></label>
+          <label><input type="radio" name="maxHints" value="10" checked><span>10<i data-i18n="unit.count">개</i></span></label>
+        </div>
+      </fieldset>
+      <fieldset class="seg-field">
+        <legend data-i18n="set.threshold">기준 유사도</legend>
+        <div class="seg">
+          <label><input type="radio" name="threshold" value="80"><span>80%</span></label>
+          <label><input type="radio" name="threshold" value="85"><span>85%</span></label>
+          <label><input type="radio" name="threshold" value="90"><span>90%</span></label>
+          <label><input type="radio" name="threshold" value="95" checked><span>95%</span></label>
+        </div>
+        <p class="hint form-note" data-i18n="set.thresholdNote"></p>
+      </fieldset>
+      <fieldset class="seg-field">
+        <legend data-i18n="set.guessMin">정답 적는 시간</legend>
+        <div class="seg">
+          <label><input type="radio" name="guessMin" value="1"><span>1<i data-i18n="unit.min">분</i></span></label>
+          <label><input type="radio" name="guessMin" value="3" checked><span>3<i data-i18n="unit.min">분</i></span></label>
+          <label><input type="radio" name="guessMin" value="5"><span>5<i data-i18n="unit.min">분</i></span></label>
+        </div>
+      </fieldset>
+      <p class="hint form-note" id="settings-note"></p>
+      <div class="row">
+        <button class="btn primary" type="submit" id="settings-submit"></button>
+        <button class="btn ghost" type="button" data-act="hide-forms" data-i18n="btn.cancel">취소</button>
+      </div>
+    </form>
+
+    <form id="join-form" class="card" hidden>
+      <h2 data-i18n="join.title">참가하기</h2>
+      <label class="field">
+        <span data-i18n="join.code">방 코드 (4자리)</span>
+        <input id="join-code" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD" class="code-input">
+      </label>
+      <div class="row">
+        <button class="btn primary" type="submit" data-i18n="join.go">입장</button>
+        <button class="btn ghost" type="button" data-act="hide-forms" data-i18n="btn.cancel">취소</button>
+      </div>
+    </form>
+
+    <nav class="links">
+      <button class="link" data-act="rules" data-i18n="link.rules">규칙</button>
+    </nav>
+  </div>
+</section>
+
+<!-- ───────── 대기실 ───────── -->
+<section id="room" class="screen" hidden>
+  <div class="room-card card">
+    <div class="eyebrow" data-i18n="room.code">방 코드</div>
+    <div class="room-code" id="room-code">····</div>
+    <div class="share" id="share-box">
+      <input id="share-link" readonly data-i18n-aria="room.linkAria">
+      <button class="btn" data-act="copy-link" data-i18n="room.copy">링크 복사</button>
+    </div>
+    <p class="hint local-note" id="local-note" hidden></p>
+    <p class="room-status" id="room-status"></p>
+    <ul class="room-players" id="room-players"></ul>
+    <div class="room-settings" id="room-settings"></div>
+    <div class="row center">
+      <button class="btn primary" data-act="start" id="start-btn" hidden disabled data-i18n="room.start">게임 시작</button>
+      <button class="btn ghost" data-act="leave" data-i18n="btn.leave">나가기</button>
+    </div>
+  </div>
+</section>
+
+<!-- ───────── 심판 화면 (이 맥은 판정만) ───────── -->
+<section id="referee" class="screen" hidden>
+  <div class="room-card card ref-card">
+    <div class="ref-head"><img src="assets/icon.svg" alt="" class="brand-ico"><span class="eyebrow" data-i18n="ref.title">심판 화면</span></div>
+    <div id="ref-body"></div>
+    <div class="row center"><button class="btn ghost" data-act="leave" data-i18n="btn.leave">나가기</button></div>
+  </div>
+</section>
+
+<!-- ───────── 게임 ───────── -->
+<section id="game" class="screen" hidden>
+  <header class="bar">
+    <div class="brand"><img src="assets/icon.svg" alt="" class="brand-ico"><span class="brand-name" data-i18n="game.name">봉인 단어</span> <span class="chip" id="code-chip"></span></div>
+    <div class="hud" id="hud"></div>
+    <div class="bar-right">
+      <span class="net" id="net"></span>
+      <button class="icon-btn" data-act="pause" id="pause-btn" data-i18n-aria="bar.pause">❚❚</button>
+      <button class="icon-btn" data-act="mute" id="mute-btn" data-i18n-title="bar.sound" data-i18n-aria="bar.sound">♪</button>
+      <div class="menu-wrap">
+        <button class="icon-btn" data-act="menu" data-i18n-aria="menu.aria" aria-haspopup="true">⋯</button>
+        <div class="menu" id="menu" hidden>
+          <button data-act="rules" data-i18n="link.rules">규칙</button>
+          <button data-act="lang-flip" data-i18n="menu.lang">English</button>
+          <button data-act="leave" data-i18n="btn.leave">나가기</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <div class="game-grid">
+    <ul class="players" id="players"></ul>
+    <div class="phase card-dark" id="phase">
+      <div class="phase-top">
+        <div class="phase-label" id="phase-label"></div>
+        <div class="timer" id="timer">0:00</div>
+      </div>
+      <div class="timebar"><i id="timebar"></i></div>
+    </div>
+    <div class="panel paper" id="panel"></div>
+    <main class="stage" id="stage"></main>
+    <div class="extras">
+      <div class="emotes" id="emotes">
+        <button data-act="emote" data-e="👍">👍</button>
+        <button data-act="emote" data-e="😏">😏</button>
+        <button data-act="emote" data-e="😱">😱</button>
+        <button data-act="emote" data-e="🤔">🤔</button>
+        <button data-act="emote" data-e="🔥">🔥</button>
+        <button data-act="emote" data-e="ㅋㅋ" data-i18n="emote.lol">ㅋㅋ</button>
+      </div>
+      <details class="log card-dark" id="log-box">
+        <summary data-i18n="log.title">지난 출제</summary>
+        <ol id="log"></ol>
+      </details>
+    </div>
+  </div>
+  <div id="bubbles" aria-hidden="true"></div>
+  <div class="overlay" id="overlay" hidden></div>
+</section>
+
+<!-- ───────── 모달 ───────── -->
+<div class="modal" id="modal" hidden>
+  <div class="modal-box paper" role="dialog" aria-modal="true">
+    <button class="modal-x icon-btn" data-act="close-modal" data-i18n-aria="btn.close">✕</button>
+    <div id="modal-body"></div>
+  </div>
+</div>
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="i18n.js"></script>
+<script src="words.js"></script>
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

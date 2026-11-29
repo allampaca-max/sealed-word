@@ -1,0 +1,9 @@
+Use your built-in image generation tool. Transparent background: true.
+
+Create ONE image, approximately 1536 x 1024 pixels (landscape), showing a single closed paper envelope seen flat from the BACK (the side with the triangular flap), perfectly front-on, centered, filling most of the frame with a little transparent margin.
+Envelope: thick warm cream laid paper with visible fibers, the pointed flap closed and held by a round glossy dark-gold (antique brass colored) wax seal with a simple embossed circle-and-dot mark in the middle. Slight soft paper edges, very subtle aged tint, elegant.
+Style: high-quality realistic product photo look, even soft lighting, no perspective tilt.
+Background: fully transparent (alpha), no table, no cast shadow plate, no frame.
+Constraints: no text, letters, numbers, stamps, addresses or watermark.
+
+Save the final image as a PNG file at: ./envelope.png (in the current working directory). Then reply with just the saved path.

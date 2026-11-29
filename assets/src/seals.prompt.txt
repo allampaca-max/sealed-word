@@ -1,0 +1,17 @@
+Use your built-in image generation tool. Transparent background: true.
+
+Create ONE image, approximately 1536 x 1024 pixels (landscape), that is a sheet of SEVEN separate round wax seal stamps for a game's player avatars, arranged in a single horizontal row, evenly spaced, all the same size, with clear empty transparent space between each seal so they can be cut apart (no overlapping, no touching, no drips connecting them).
+Each seal: a glossy, slightly irregular round blob of sealing wax seen straight from above, with a crisp embossed emblem pressed in the center, a subtle raised rim, soft specular highlights, same lighting and camera angle for all seven.
+From left to right (wax color - emblem):
+1. crimson red - an owl face
+2. deep navy blue - an old skeleton key
+3. forest green - an oak leaf
+4. mustard gold - a crescent moon with a small star
+5. plum purple - a single open eye
+6. teal - a feather quill
+7. burnt copper orange - a five-pointed star with rays
+Style: high-quality realistic 3D render of real sealing wax, elegant and clean.
+Background: fully transparent (alpha), no paper, no envelope, no cast shadow plate, no frame.
+Constraints: exactly seven seals in one row; no text, no letters, no numbers, no watermark.
+
+Save the final image as a PNG file at: ./seals.png (in the current working directory). Then reply with just the saved path.
