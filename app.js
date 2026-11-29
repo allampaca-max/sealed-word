@@ -705,6 +705,13 @@
       this.cb.onDrop(seat);
     }
     connected(seat) { return !!this.bySeat[seat]; }
+    // 같은 사람이 다른 길(중계)로 다시 붙었을 때: 알리지 않고 이 연결만 놓는다
+    forget(seat) {
+      const rec = this.bySeat[seat];
+      if (!rec) return;
+      delete this.bySeat[seat];
+      try { rec.conn.close(); } catch (e) { /* 무시 */ }
+    }
     send(seat, m) {
       const rec = this.bySeat[seat];
       if (rec && rec.conn.open) { try { rec.conn.send(m); } catch (e) { /* 끊김은 heartbeat가 처리 */ } }
@@ -722,7 +729,7 @@
     constructor(code, cid, name, h) {
       this.code = code; this.cid = cid; this.name = name; this.h = h;
       this.peer = null; this.conn = null; this.connected = false; this.ever = false;
-      this.attempts = 0; this.stopped = false; this.lastSeen = 0;
+      this.attempts = 0; this.stopped = false; this.lastSeen = 0; this.sawRoom = false;
       this.hb = setInterval(() => { if (this.connected && Date.now() - this.lastSeen > 9000) this.lost(); }, 2000);
     }
     start() {
@@ -732,7 +739,7 @@
       peer.on('disconnected', () => { setTimeout(() => { if (!this.stopped && !peer.destroyed && peer.disconnected) peer.reconnect(); }, 1500); });
       peer.on('error', (err) => {
         if (this.stopped) return;
-        if (err.type === 'peer-unavailable') this.lost();
+        if (err.type === 'peer-unavailable') { this.unavailable = true; this.lost(); }
         else if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(err.type)) this.h.onStatus('reconnecting');
         else console.warn('peer error', err.type, err);
       });
@@ -760,12 +767,14 @@
         this.h.onMessage(m);
       });
       conn.on('close', () => { if (conn === this.conn) this.lost(); });
-      this.openT = setTimeout(() => { if (conn === this.conn && !conn.open) this.lost(); }, 9000);
+      this.unavailable = false;
+      // 방은 있는데(신호 서버가 상대를 찾음) 직접 연결이 9초 안에 안 열리면 '막힘'으로 본다
+      this.openT = setTimeout(() => { if (conn === this.conn && !conn.open) { if (!this.unavailable) this.sawRoom = true; this.lost(); } }, 9000);
     }
     lost() {
       if (this.stopped) return;
       this.connected = false;
-      if (!this.ever && this.attempts >= 4) { this.stop(); this.h.onStatus('notfound'); return; }
+      if (!this.ever && this.attempts >= 4) { this.stop(); this.h.onStatus(this.sawRoom ? 'blocked' : 'notfound'); return; }
       this.h.onStatus(this.ever ? 'reconnecting' : 'connecting');
       clearTimeout(this.retryT);
       this.retryT = setTimeout(() => {
@@ -781,6 +790,219 @@
       try { this.conn && this.conn.close(); } catch (e) { /* 무시 */ }
       try { this.peer && this.peer.destroy(); } catch (e) { /* 무시 */ }
     }
+    destroy() { this.stop(); }
+  }
+
+  // ───────── 같은 와이파이: 방장 맥의 server.py를 거쳐 주고받기 (WebRTC 없이) ─────────
+  // 폰이 이 맥에서 게임 화면을 받았다면 이 맥에 HTTP로 닿는다는 뜻이니, 메시지도 그 길로 보낸다.
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function relayPost(path, body, timeoutMs) {
+    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const t = ctl ? setTimeout(() => ctl.abort(), timeoutMs || 15000) : 0;
+    try {
+      const res = await fetch(path, {
+        method: 'POST', cache: 'no-store', signal: ctl ? ctl.signal : undefined,
+        headers: { 'Content-Type': 'application/json', 'X-SW': '1' }, body: JSON.stringify(body),
+      });
+      let data = null;
+      try { data = await res.json(); } catch (e) { /* 무시 */ }
+      if (!res.ok) { const err = new Error((data && data.error) || 'HTTP ' + res.status); err.status = res.status; throw err; }
+      return data || {};
+    } finally { clearTimeout(t); }
+  }
+  async function checkRelay() {
+    try {
+      const res = await fetch('relay/ping', { cache: 'no-store' });
+      const data = res.ok ? await res.json() : null;
+      app.relay = !!(data && data.ok);
+    } catch (e) { app.relay = false; }
+    return app.relay;
+  }
+
+  // 방장 쪽 중계: HostNet과 같은 모양(connected/send/forget/remap/destroy)
+  class RelayHostNet {
+    constructor(code, cb) {
+      this.code = code; this.cb = cb;
+      this.bySeat = {}; this.byGid = {};
+      this.opened = ''; this.looping = false; this.stopped = false;
+      this.out = []; this.flushing = false;
+    }
+    async start() {
+      if (this.stopped || this.opened === this.code) return;
+      const code = this.code;
+      try {
+        if (this.opened) relayPost('relay/host/close', { code: this.opened }).catch(() => {});
+        await relayPost('relay/host/open', { code });
+        this.opened = code;
+        this.bySeat = {}; this.byGid = {};
+        this.cb.onOpen();
+      } catch (e) {
+        console.warn('relay open failed', e);
+        setTimeout(() => this.start(), 3000);
+        return;
+      }
+      if (!this.looping) this.loop();
+    }
+    async loop() {
+      this.looping = true;
+      let backoff = 500;
+      while (!this.stopped) {
+        try {
+          const r = await relayPost('relay/host/poll', { code: this.opened }, 20000);
+          backoff = 500;
+          if (r.reopen) { this.opened = ''; await this.start(); continue; }
+          (r.ev || []).forEach((ev) => this.onEvent(ev));
+        } catch (e) {
+          if (this.stopped) break;
+          await sleep(backoff);
+          backoff = Math.min(backoff * 2, 5000);
+        }
+      }
+      this.looping = false;
+    }
+    onEvent(ev) {
+      if (ev.t === 'leave') {
+        const seat = this.byGid[ev.gid];
+        delete this.byGid[ev.gid];
+        if (seat != null && this.bySeat[seat] === ev.gid) { delete this.bySeat[seat]; this.cb.onDrop(seat); }
+        return;
+      }
+      const m = ev.m;
+      if (ev.t !== 'msg' || !m || typeof m !== 'object') return;
+      if (m.t === 'hello') {
+        const seat = this.cb.onHello(String(m.cid || ''), String(m.name || '').slice(0, 12));
+        if (seat < 0) { this.sendGid(ev.gid, { t: 'full' }); return; }
+        const oldGid = this.bySeat[seat];
+        if (oldGid != null && oldGid !== ev.gid) delete this.byGid[oldGid];
+        const oldSeat = this.byGid[ev.gid];
+        if (oldSeat != null && oldSeat !== seat) delete this.bySeat[oldSeat];
+        this.bySeat[seat] = ev.gid; this.byGid[ev.gid] = seat;
+        this.cb.onJoin(seat);
+        return;
+      }
+      const seat = this.byGid[ev.gid];
+      if (seat == null) { this.sendGid(ev.gid, { t: 'rehello' }); return; }
+      this.cb.onMessage(seat, m);
+    }
+    connected(seat) { return this.bySeat[seat] != null; }
+    send(seat, m) { const gid = this.bySeat[seat]; if (gid != null) this.sendGid(gid, m); }
+    sendGid(gid, m) { this.out.push({ gid, m }); if (!this.flushing) this.flush(); }
+    // 한 번에 모아 보낸다(화면 갱신 한 번 = 요청 한 번), 순서는 지킨다
+    async flush() {
+      this.flushing = true;
+      await Promise.resolve();
+      while (this.out.length && !this.stopped) {
+        const batch = this.out.splice(0, this.out.length);
+        try { await relayPost('relay/host/send', { code: this.opened, out: batch }); } catch (e) { /* 다시 붙으면 새 화면을 받는다 */ }
+      }
+      this.flushing = false;
+    }
+    forget(seat) { const gid = this.bySeat[seat]; if (gid != null) { delete this.bySeat[seat]; delete this.byGid[gid]; } }
+    remap(map) {
+      const by = {}, bg = {};
+      for (const k of Object.keys(this.bySeat)) {
+        const nw = map[k], gid = this.bySeat[k];
+        if (nw == null) continue;
+        by[nw] = gid; bg[gid] = nw;
+      }
+      this.bySeat = by; this.byGid = bg;
+    }
+    destroy() { this.stopped = true; if (this.opened) relayPost('relay/host/close', { code: this.opened }).catch(() => {}); }
+  }
+
+  // 방장: PeerJS(밖에서)와 중계(같은 와이파이)를 함께 받는다
+  class MultiNet {
+    constructor(code, cb) {
+      const self = this;
+      const wrap = (getMe) => ({
+        onOpen: () => cb.onOpen(),
+        onError: (e) => cb.onError(e),
+        onHello: (cid, name) => cb.onHello(cid, name),
+        onJoin: (seat) => { self.nets.forEach((n) => { if (n !== getMe()) n.forget(seat); }); cb.onJoin(seat); },
+        onMessage: (seat, m) => cb.onMessage(seat, m),
+        onDrop: (seat) => { if (!self.nets.some((n) => n !== getMe() && n.connected(seat))) cb.onDrop(seat); },
+      });
+      this.pnet = new HostNet(code, wrap(() => this.pnet));
+      this.rnet = new RelayHostNet(code, wrap(() => this.rnet));
+      this.nets = [this.pnet, this.rnet];
+      this._code = code;
+    }
+    get code() { return this._code; }
+    set code(v) { this._code = v; this.nets.forEach((n) => { n.code = v; }); }
+    get peer() { return this.pnet.peer; }
+    start() { this.pnet.start(); this.rnet.start(); }
+    connected(seat) { return this.nets.some((n) => n.connected(seat)); }
+    send(seat, m) { const n = this.nets.find((x) => x.connected(seat)); if (n) n.send(seat, m); }
+    forget(seat) { this.nets.forEach((n) => n.forget(seat)); }
+    remap(map) { this.nets.forEach((n) => n.remap(map)); }
+    destroy() { this.nets.forEach((n) => n.destroy()); }
+  }
+  function makeHostNet(code) {
+    if (!app.relay) return new HostNet(code, hostCallbacks());
+    if (!window.Peer) return new RelayHostNet(code, hostCallbacks());   // 인터넷이 없어도 같은 와이파이는 된다
+    return new MultiNet(code, hostCallbacks());
+  }
+
+  // 참가자 쪽 중계: GuestNet과 같은 모양(start/send/destroy, onStatus/onMessage)
+  class RelayGuestNet {
+    constructor(code, cid, name, h) {
+      this.code = code; this.cid = cid; this.name = name; this.h = h;
+      this.gid = null; this.stopped = false; this.attempts = 0; this.ever = false; this.connected = false;
+      this.chain = Promise.resolve();
+    }
+    start() { this.join(); }
+    setStatus(s) { if (!this.stopped) this.h.onStatus(s); }
+    async join() {
+      while (!this.stopped) {
+        this.attempts++;
+        try {
+          const r = await relayPost('relay/guest/join', { code: this.code });
+          this.gid = r.gid;
+          this.attempts = 0;
+          this.send({ t: 'hello', cid: this.cid, name: this.name });
+          this.loop(r.gid);
+          return;
+        } catch (e) {
+          if (this.stopped) return;
+          if (e.status === 404 && !this.ever && this.attempts >= 4) { this.stop(); this.h.onStatus('notfound'); return; }
+          this.setStatus(this.ever ? 'reconnecting' : 'connecting');
+          await sleep(2000);
+        }
+      }
+    }
+    async loop(gid) {
+      while (!this.stopped && this.gid === gid) {
+        try {
+          const r = await relayPost('relay/guest/poll', { code: this.code, gid }, 20000);
+          if (this.stopped || this.gid !== gid) return;
+          if (r.reset) {
+            this.gid = null;
+            if (this.connected) { this.connected = false; this.setStatus('reconnecting'); }
+            this.join();
+            return;
+          }
+          const hostHere = r.host !== false;
+          if (hostHere && !this.connected) { this.connected = true; this.ever = true; this.setStatus('connected'); }
+          if (!hostHere && this.connected) { this.connected = false; this.setStatus('reconnecting'); }
+          for (const m of r.ms || []) {
+            if (m.t === 'full') { this.stop(); this.h.onStatus('full'); return; }
+            if (m.t === 'rehello') { this.send({ t: 'hello', cid: this.cid, name: this.name }); continue; }
+            this.h.onMessage(m);
+          }
+        } catch (e) {
+          if (this.stopped) return;
+          if (this.connected) { this.connected = false; this.setStatus('reconnecting'); }
+          await sleep(1500);
+        }
+      }
+    }
+    // 보내는 순서를 지킨다
+    send(m) {
+      if (!this.gid || this.stopped) return;
+      const gid = this.gid;
+      this.chain = this.chain.then(() => relayPost('relay/guest/send', { code: this.code, gid, m })).catch(() => {});
+    }
+    stop() { this.stopped = true; }
     destroy() { this.stop(); }
   }
 
@@ -801,7 +1023,7 @@
     needed: false,
     lastTickSec: -1,
     formMode: 'create',
-    llm: null, llmChecked: false,
+    llm: null, llmChecked: false, relay: false,
     sort: load(K.sort, 'time') === 'score' ? 'score' : 'time',
     seen: {},
     drafts: {},
@@ -1481,7 +1703,7 @@
     } else if (ref && app.netStatus === 'connected' && m) {
       status = lead ? tr('room.refLead', { a: filled }) : tr('room.refWait', { name: m.captain >= 0 ? esc(nameOf(m.captain)) : '…', a: filled });
     } else {
-      status = ['connecting', 'connected', 'reconnecting', 'notfound', 'full'].includes(app.netStatus)
+      status = ['connecting', 'connected', 'reconnecting', 'notfound', 'full', 'blocked'].includes(app.netStatus)
         ? tr('room.g.' + app.netStatus) : tr('room.g.default');
     }
     $('#room-status').innerHTML = status;
@@ -1575,11 +1797,11 @@
 
   function startHosting(settings) {
     if (!app.llm) { toast(tr('toast.noLlm'), 'err'); return; }
-    if (!window.Peer) { toast(tr('toast.noPeer'), 'err'); return; }
+    if (!window.Peer && !app.relay) { toast(tr('toast.noPeer'), 'err'); return; }
     teardown();
     app.mode = 'host';
     const code = makeCode();
-    const net = new HostNet(code, hostCallbacks());
+    const net = makeHostNet(code);
     app.net = net;
     app.host = new GameHost({ code, settings, myName: myName(), net, onLocal: onMessage, persist: true });
     app.netStatus = 'opening';
@@ -1592,10 +1814,10 @@
     const data = load(K.host, null);
     if (!data || !data.state) return;
     if (!app.llm) { toast(tr('toast.noLlm'), 'err'); return; }
-    if (!window.Peer) { toast(tr('toast.noPeer'), 'err'); return; }
+    if (!window.Peer && !app.relay) { toast(tr('toast.noPeer'), 'err'); return; }
     teardown();
     app.mode = 'host';
-    const net = new HostNet(data.code, hostCallbacks());
+    const net = makeHostNet(data.code);
     app.net = net;
     app.host = GameHost.fromSave(data, { net, onLocal: onMessage, persist: true });
     if (!app.host.seats[0].name && myName()) app.host.seats[0].name = myName();
@@ -1619,12 +1841,12 @@
   // ───────── 심판 모드: 이 맥은 판정만, 사람은 모두 폰으로 ─────────
   function startReferee(settings) {
     if (!app.llm) { toast(tr('toast.noLlm'), 'err'); return; }
-    if (!window.Peer) { toast(tr('toast.noPeer'), 'err'); return; }
+    if (!window.Peer && !app.relay) { toast(tr('toast.noPeer'), 'err'); return; }
     teardown();
     app.mode = 'referee';
     let code = load(K.refCode, null);
     if (!/^[A-Z0-9]{4}$/.test(code || '')) { code = makeCode(); save(K.refCode, code); }
-    const net = new HostNet(code, hostCallbacks());
+    const net = makeHostNet(code);
     app.net = net;
     const data = load(K.ref, null);
     const o = { net, onLocal: onRefMessage, persist: true, referee: true, saveKey: K.ref };
@@ -1686,7 +1908,10 @@
   }
 
   function startJoining(code) {
-    if (!window.Peer) { toast(tr('toast.noPeer'), 'err'); return; }
+    app.relayReady.then(() => startJoiningNow(code));
+  }
+  function startJoiningNow(code) {
+    if (!app.relay && !window.Peer) { toast(tr('toast.noPeer'), 'err'); return; }
     teardown();
     app.mode = 'guest';
     const map = load(K.client, {});
@@ -1696,7 +1921,8 @@
     history.replaceState(null, '', location.pathname + '?join=' + code);
     app.netStatus = 'connecting';
     app.msg = null;
-    const net = new GuestNet(code, cid, myName(), {
+    const NetClass = app.relay ? RelayGuestNet : GuestNet;   // 맥에서 받은 화면이면 맥을 거쳐서
+    const net = new NetClass(code, cid, myName(), {
       onMessage,
       onStatus: (s) => {
         const was = app.netStatus;
@@ -1941,8 +2167,9 @@
   writeSettingsForm(load(K.settings, null));
   refreshResume();
   renderLlm();
+  app.relayReady = checkRelay();
   const wantRef = new URLSearchParams(location.search).has('referee');
-  checkLlm().then(() => { if (wantRef && app.llm && app.mode === 'lobby') startReferee(null); });
+  Promise.all([checkLlm(), app.relayReady]).then(() => { if (wantRef && app.llm && app.mode === 'lobby') startReferee(null); });
   const joinParam = (new URLSearchParams(location.search).get('join') || '').toUpperCase();
   if (/^[A-Z0-9]{4}$/.test(joinParam)) {
     $('#join-code').value = joinParam;

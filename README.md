@@ -5,7 +5,7 @@
 **▶ 참가하기 / Join: https://allampaca-max.github.io/sealed-word/** (방 코드 4자리를 넣으면 됩니다. 방은 방장 맥에서만 열 수 있어요.)
 
 - 방장 맥에서 `server.py`를 켜 두면, 그 맥의 브라우저가 판정을 맡습니다. **AI는 방장 맥만 부릅니다.**
-- 참가자는 GitHub Pages의 게임 화면을 열고 PeerJS(WebRTC)로 방장에게 직접 붙습니다. 참가자 기기는 AI 서버에 닿지 않습니다.
+- 참가자는 방 코드로 들어옵니다. **같은 와이파이**에서는 방장 맥 주소로 열어서 메시지도 맥의 `server.py`를 거쳐 오가고(WebRTC 없음), **밖에서는** GitHub Pages 화면을 열고 PeerJS(WebRTC)로 방장 맥에 직접 붙습니다. 어느 쪽이든 참가자 기기는 AI를 부르지 못합니다.
 - 이 저장소에는 키가 없습니다. 키는 방장 맥의 키체인에만 있고, Pages는 HTML/JS/그림만 내려줍니다. 그래서 Pages 주소에서는 누구도 방을 열 수 없습니다.
 - 2~7인, 화면 언어 한국어/English(사람마다 달라도 됨), 봉투 단어 한국어/English(방 설정).
 - 설정: 힌트 시간 5/10/15분, 힌트 개수 5/10개, 기준 유사도 80/85/90/95%, 정답 시간 1/3/5분.
@@ -35,7 +35,7 @@ python3 server.py
 - 판정 한 번에 Gemini Flash-Lite로 약 1초. Claude CLI는 매번 프로그램을 새로 띄우므로 더 느리고, 요금제 사용량에서 빠집니다.
 - 한 번 매긴 단어 쌍은 `cache.json`에 저장되어 다음부터는 AI를 부르지 않고 같은 점수를 씁니다(저장소에는 올리지 않음).
 - `MAX_CALLS`(기본 1500): 서버 한 번 켤 때 AI 호출 한도.
-- `--lan`: 참가 링크를 Pages 대신 같은 와이파이 주소(`http://<맥 IP>:8793`)로. 인터넷이 느릴 때 화면만 집에서 받는 용도. AI 판정은 여전히 이 맥에서 온 요청만 받습니다.
+- `--lan`: **집에서 할 때 권장.** 참가 링크가 같은 와이파이 주소(`http://<맥 IP>:8793`)로 나오고, 그 주소로 들어온 폰은 게임 메시지도 맥을 거쳐 주고받습니다. WebRTC 직접 연결이 필요 없어서 공유기와 상관없이 됩니다. AI 판정은 여전히 이 맥에서 온 요청만 받습니다.
 - `SHARE_URL=…`: 참가 링크의 바탕 주소를 직접 정할 때.
 
 `server.py`를 인터넷에 직접 열거나 터널로 내보내지 마세요. AI 호출은 방장 맥 안에서만 일어나도록 만들어져 있습니다.
@@ -50,7 +50,8 @@ python3 server.py
 2. 폰: 심판 화면의 참가 링크(`https://allampaca-max.github.io/sealed-word/?join=코드`)를 열고 이름을 넣습니다. 방 코드는 이 맥에서 늘 같으니 폰에 즐겨찾기해 두세요.
 3. **가장 먼저 들어온 사람이 진행자**가 되어 폰에서 설정 변경·봇 추가·시작·"대기실로"를 합니다. 진행자가 나가면 다음 사람이 이어받습니다. 인원은 들어온 사람 수(2~7명).
 
-- 집 침대에서든 밖에서든 똑같습니다. 폰과 집 맥은 WebRTC로 바로 연결되고, 막히면 PeerJS 기본 중계 서버(TURN)를 거칩니다.
+- **집에서:** `python3 server.py --lan`으로 켜고, 폰은 심판 화면의 와이파이 주소로 들어옵니다. 메시지가 맥의 서버를 거쳐 오가므로 확실히 됩니다.
+- **밖에서:** `--lan` 없이 켜면 링크가 Pages 주소로 나오고, 폰과 집 맥이 WebRTC로 직접 연결해야 합니다. PeerJS의 무료 중계(TURN) 서버가 응답하지 않아서(2026-11 확인) 통신사·공유기 조합에 따라 연결이 안 될 수 있고, 그러면 폰에 "직접 연결이 막혔어요"가 뜹니다.
 - 심판 화면에는 누구의 단어도 나오지 않습니다. 게임하는 사람 중 누구도 판정 브라우저를 갖지 않으니 몰래 엿볼 방법도 없습니다.
 - 심판 탭이 새로고침되거나 닫혀도, 다시 `?referee`를 열면 진행 중이던 게임이 이어지고 폰들은 알아서 다시 붙습니다.
 - **오래 켜 둘 때:** 탭은 닫지 말고 맥이 잠들지 않게 두세요(`caffeinate -dis`). 크롬은 설정 → 성능 → 메모리 절약에서 `127.0.0.1`을 "항상 활성 상태로 유지"에 넣어 두면 안전합니다. 숨은 탭에서도 시계와 연결 유지는 워커가 깨워서 돌립니다.
@@ -77,7 +78,7 @@ python3 server.py
 
 A word-deduction party game for 2–7 players on their own devices. Hide your word in a sealed envelope and work out everyone else's from their clues and an AI-judged similarity score. Same rules as above: two rounds, everyone hides once per round, up to 3 stages per hider (hider scores 1/2/3 when nobody solves it), round 2 doubles every score.
 
-The host runs `python3 server.py` on their Mac and opens http://127.0.0.1:8793 (or http://127.0.0.1:8793/?referee to make the Mac a referee only, so everyone plays from phones; the first to join leads). Only the host's Mac calls the AI (Gemini by default, or the host's Claude plan via `LLM=claude`, which needs a one-time `claude` login in a terminal); no key is in this repo. Guests open **https://allampaca-max.github.io/sealed-word/** and join with the 4-character code over WebRTC; rooms can't be created from that address. Display language is per player; envelope words are Korean or English per room.
+The host runs `python3 server.py` on their Mac and opens http://127.0.0.1:8793 (or http://127.0.0.1:8793/?referee to make the Mac a referee only, so everyone plays from phones; the first to join leads). Only the host's Mac calls the AI (Gemini by default, or the host's Claude plan via `LLM=claude`, which needs a one-time `claude` login in a terminal); no key is in this repo. Guests join with the 4-character code: on the same Wi-Fi, run the server with `--lan` and open the Mac's address, so messages go through `server.py` with no WebRTC needed; from elsewhere, open **https://allampaca-max.github.io/sealed-word/** and connect over WebRTC (PeerJS's free TURN relays didn't respond as of 2026-11, so some mobile networks may not connect). Rooms can't be created from the Pages address. Display language is per player; envelope words are Korean or English per room.
 
 ## 파일
 
@@ -101,4 +102,4 @@ The host runs `python3 server.py` on their Mac and opens http://127.0.0.1:8793 (
 - 남의 봉투와 비밀 단어는 각자의 화면으로 보내지 않습니다. 다만 판정을 맡은 방장 브라우저는 전부 알고 있으니, 방장이 개발자 도구를 열면 볼 수는 있습니다.
 - AI 점수는 같은 쌍이라도 처음 매길 때마다 몇 점씩 흔들릴 수 있어서, 처음 매긴 값을 캐시에 고정합니다. 캐시를 지우려면 `cache.json`을 지우세요.
 - AI 점수로는 95%가 거의 동의어에서만 나옵니다. 원래 규칙은 95%지만, 처음엔 90%로 해 보는 것도 좋습니다.
-- 회사·학교 망처럼 막힌 네트워크에서는 WebRTC 연결이 안 될 수 있습니다. 연결 중개에 PeerJS 공개 서버를 쓰므로 인터넷은 필요합니다.
+- Pages로 들어오는 경우(밖에서)는 WebRTC 직접 연결이 필요합니다. 중계 서버 없이 되는지는 양쪽 네트워크에 달려 있어서, 회사·학교 망이나 일부 통신사 망에서는 안 될 수 있습니다. 같은 와이파이에서는 `--lan`으로 맥을 거치면 이 문제가 없습니다.

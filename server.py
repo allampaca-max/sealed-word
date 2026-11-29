@@ -23,6 +23,7 @@ import http.server
 import json
 import os
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -438,6 +439,112 @@ def share_base():
     return PAGES_URL
 
 
+# ───────────────────────── 같은 와이파이 중계 (WebRTC 없이) ─────────────────────────
+# 폰이 이 맥에서 게임 화면을 받았다면(--lan), 게임 메시지도 이 서버를 거쳐 주고받는다.
+# 방장 쪽(/relay/host/*)은 이 맥에서만, 참가자 쪽(/relay/guest/*)은 같은 와이파이에서 쓸 수 있다.
+# 중계는 AI를 부르지 않는다. 긴 대기(long-poll) 방식이라 별도 라이브러리가 필요 없다.
+
+RELAY = {}                      # 방 코드 → {"hq": [방장에게 갈 일], "host_seen": t, "guests": {gid: {"q": [], "seen": t}}}
+RELAY_CV = threading.Condition()
+POLL_SEC = 10                   # 한 번 기다리는 최대 시간
+GUEST_TTL = 16                  # 이만큼 소식이 없으면 참가자가 나간 것으로 본다
+HOST_TTL = 25                   # 이만큼 방장 소식이 없으면 참가자 쪽에 '방장 끊김'
+MAX_GUESTS = 16
+
+
+def relay_gc_locked():
+    now = time.time()
+    for code in list(RELAY):
+        room = RELAY[code]
+        if now - room["host_seen"] > 600:
+            del RELAY[code]
+            continue
+        for gid, g in list(room["guests"].items()):
+            if now - g["seen"] > GUEST_TTL:
+                del room["guests"][gid]
+                room["hq"].append({"t": "leave", "gid": gid})
+                RELAY_CV.notify_all()
+
+
+def relay_call(path, body, local):
+    code = str(body.get("code", ""))[:8].upper()
+    if not re.fullmatch(r"[A-Z0-9]{4}", code):
+        return 400, {"error": "bad code"}
+    with RELAY_CV:
+        relay_gc_locked()
+        room = RELAY.get(code)
+        now = time.time()
+        if path.startswith("/relay/host/"):
+            if not local:
+                return 403, {"error": "forbidden"}
+            if path == "/relay/host/open":
+                # 새로 열거나 방장 탭이 새로 열리면 방을 새로 만든다. 예전 참가자는 다시 들어온다(reset).
+                RELAY[code] = {"hq": [], "host_seen": now, "guests": {}}
+                RELAY_CV.notify_all()
+                return 200, {"ok": True}
+            if room is None:
+                return 200, {"reopen": True}
+            room["host_seen"] = now
+            if path == "/relay/host/send":
+                for item in (body.get("out") or [])[:500]:
+                    if isinstance(item, dict):
+                        g = room["guests"].get(item.get("gid"))
+                        if g is not None and isinstance(item.get("m"), dict):
+                            g["q"].append(item["m"])
+                RELAY_CV.notify_all()
+                return 200, {"ok": True}
+            if path == "/relay/host/close":
+                RELAY.pop(code, None)
+                RELAY_CV.notify_all()
+                return 200, {"ok": True}
+            if path == "/relay/host/poll":
+                deadline = now + POLL_SEC
+                while not room["hq"]:
+                    left = deadline - time.time()
+                    if left <= 0:
+                        break
+                    RELAY_CV.wait(min(left, 2.0))
+                    if RELAY.get(code) is not room:
+                        return 200, {"reopen": True}
+                    room["host_seen"] = time.time()
+                    relay_gc_locked()
+                ev, room["hq"] = room["hq"], []
+                return 200, {"ev": ev}
+            return 404, {"error": "not found"}
+        if path == "/relay/guest/join":
+            if room is None or now - room["host_seen"] > HOST_TTL:
+                return 404, {"error": "notfound"}
+            if len(room["guests"]) >= MAX_GUESTS:
+                return 429, {"error": "full"}
+            gid = secrets.token_hex(8)
+            room["guests"][gid] = {"q": [], "seen": now}
+            return 200, {"gid": gid}
+        gid = str(body.get("gid", ""))
+        g = room["guests"].get(gid) if room else None
+        if g is None:
+            return 200, {"reset": True}
+        g["seen"] = now
+        if path == "/relay/guest/send":
+            m = body.get("m")
+            if isinstance(m, dict):
+                room["hq"].append({"t": "msg", "gid": gid, "m": m})
+                RELAY_CV.notify_all()
+            return 200, {"ok": True}
+        if path == "/relay/guest/poll":
+            deadline = now + POLL_SEC
+            while not g["q"]:
+                left = deadline - time.time()
+                if left <= 0:
+                    break
+                RELAY_CV.wait(min(left, 2.0))
+                if RELAY.get(code) is not room or room["guests"].get(gid) is not g:
+                    return 200, {"reset": True}
+            ms, g["q"] = g["q"], []
+            g["seen"] = time.time()
+            return 200, {"ms": ms, "host": time.time() - room["host_seen"] < HOST_TTL}
+        return 404, {"error": "not found"}
+
+
 # ───────────────────────── HTTP ─────────────────────────
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -464,6 +571,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path in ("/cache.json", "/cache.json.tmp", "/server.py") or path.startswith("/.") or "/." in path:
             return self._json(404, {"error": "not found"})
+        if path == "/relay/ping":
+            return self._json(200, {"ok": True})
         if path == "/api/health":
             if not self._local():
                 return self._json(403, {"ok": False, "error": "forbidden"})
@@ -474,6 +583,23 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self):
+        path = self.path.split("?")[0]
+        if path.startswith("/relay/"):
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                if n <= 0 or n > 600_000:
+                    return self._json(413, {"error": "too large"})
+                body = json.loads(self.rfile.read(n))
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "bad body"})
+                local = self._local() and self.headers.get("X-SW") == "1"
+                code, obj = relay_call(path, body, local)
+            except (ValueError, OSError) as e:
+                code, obj = 400, {"error": str(e)[:100]}
+            try:
+                return self._json(code, obj)
+            except (BrokenPipeError, ConnectionResetError):
+                return None   # 폰이 기다리던 중 화면을 닫음
         if not self.path.startswith("/api/"):
             return self._json(404, {"error": "not found"})
         if not self._local() or self.headers.get("X-SW") != "1":
